@@ -4,6 +4,7 @@ import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -144,14 +145,29 @@ public class DeliveryStore {
         return interrupted;
     }
 
+    /** Read state and history together so a retry cannot commit between two reads. */
     public DeliveryStatus status(UUID eventId) {
-        List<String> states = jdbc.queryForList(
-                "SELECT status FROM delivery_state WHERE event_id = ?", String.class, eventId);
-        List<DeliveryAttempt> attempts = jdbc.query("""
-                SELECT id, event_id, started_at, finished_at, http_status, outcome, detail
-                FROM delivery_attempts WHERE event_id = ? ORDER BY id
-                """, ATTEMPT_MAPPER, eventId);
-        return new DeliveryStatus(states.isEmpty() ? "QUEUED" : states.get(0), attempts);
+        return jdbc.query("""
+                SELECT s.status, a.id, a.event_id, a.started_at, a.finished_at, a.http_status, a.outcome, a.detail
+                FROM receipts r
+                LEFT JOIN delivery_state s ON s.event_id = r.event_id
+                LEFT JOIN delivery_attempts a ON a.event_id = r.event_id
+                WHERE r.event_id = ?
+                ORDER BY a.id
+                """, rows -> {
+            if (!rows.next()) {
+                return new DeliveryStatus("QUEUED", List.of());
+            }
+            String status = rows.getString("status");
+            List<DeliveryAttempt> attempts = new ArrayList<>();
+            do {
+                // A receipt may have a state (e.g. INTERRUPTED) before its first attempt.
+                if (rows.getObject("id") != null) {
+                    attempts.add(ATTEMPT_MAPPER.mapRow(rows, attempts.size()));
+                }
+            } while (rows.next());
+            return new DeliveryStatus(status == null ? "QUEUED" : status, attempts);
+        }, eventId);
     }
 
     private List<String> lockedState(UUID eventId) {
