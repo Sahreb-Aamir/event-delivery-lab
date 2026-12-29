@@ -47,6 +47,8 @@ Conflict detection happens during consumption, after the API can have returned `
 
 [`DeliveryStore`](../src/main/java/dev/sahreb/delivery/DeliveryStore.java) uses local database transactions to pair attempt creation with `DELIVERING`, and attempt completion with its resulting state. These transactions protect database consistency; they do not include the remote HTTP call.
 
+The event inspector reads one event's state and ordered attempts in a single H2 query. With separate reads, a retry could start between them and pair the old `FAILED` state with a new `PENDING` attempt. The dashboard could then count the retry as finished and unlock the receiver controls too early. [DeliveryStoreTest](../src/test/java/dev/sahreb/delivery/DeliveryStoreTest.java) reproduces this timing with a second database connection. Each event has its own read. The recent-events list, receiver observations and Kafka dead letters can reflect different moments.
+
 | Event state | Meaning |
 | --- | --- |
 | `QUEUED` | A receipt exists but no delivery state has been recorded yet |

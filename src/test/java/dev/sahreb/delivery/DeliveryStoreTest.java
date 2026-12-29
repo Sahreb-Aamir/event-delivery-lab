@@ -13,6 +13,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
@@ -59,6 +61,38 @@ class DeliveryStoreTest {
             assertThat(attempt.httpStatus()).isNull();
             assertThat(attempt.outcome()).isEqualTo("PENDING");
         });
+    }
+
+    @Test
+    void retryStartingDuringInspectionCannotPairFailedStateWithANewPendingAttempt() {
+        UUID eventId = EVENT.eventId();
+        store.finish(store.begin(eventId), 503, "HTTP_ERROR", "Receiver unavailable");
+        store.markFailed(eventId);
+        DeliveryStatus beforeRetry = store.status(eventId);
+
+        // Commit a retry on a separate connection as soon as the reader finishes its first query.
+        JdbcTemplate reader = new JdbcTemplate(dataSource) {
+            private boolean retryStarted;
+
+            @Override
+            public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
+                T result = super.query(sql, setter, extractor);
+                if (!retryStarted) {
+                    retryStarted = true;
+                    store.begin(eventId);
+                }
+                return result;
+            }
+        };
+
+        DeliveryStatus duringRetry = new DeliveryStore(reader).status(eventId);
+
+        assertThat(duringRetry).isEqualTo(beforeRetry);
+        DeliveryStatus afterRetry = store.status(eventId);
+        assertThat(afterRetry.status()).isEqualTo("DELIVERING");
+        assertThat(afterRetry.attempts()).extracting(DeliveryAttempt::outcome)
+                .containsExactly("HTTP_ERROR", "PENDING");
+        assertThat(afterRetry.attempts().get(0)).isEqualTo(beforeRetry.attempts().get(0));
     }
 
     @Test
