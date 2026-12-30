@@ -12,7 +12,8 @@ function event(count = 1) {
   return { receipt: { eventId: id, sellerId: "demo-shop", message: "Synthetic notification",
     occurredAt: "2026-10-19T17:00:00Z", recordedAt: "2026-10-19T17:00:01Z" }, status: "DELIVERED",
     attempts: Array.from({ length: count }, (_, i) => ({ id: i + 1, eventId: id,
-      startedAt: "2026-10-19T17:00:02Z", finishedAt: null, httpStatus: null, outcome: "PENDING", detail: null as string | null })) };
+      startedAt: "2026-10-19T17:00:02Z", finishedAt: "2026-10-19T17:00:03Z",
+      httpStatus: i === count - 1 ? 204 : 503, outcome: i === count - 1 ? "SUCCEEDED" : "HTTP_ERROR", detail: null as string | null })) };
 }
 function json(response: ServerResponse, body: unknown, status = 200) {
   response.writeHead(status, { "Content-Type": "application/json" });
@@ -76,6 +77,61 @@ test("real MCP stdio discovery, schemas, bounded output and GET-only transport",
     const limited = output.parse((await client.callTool({ name: "inspect_event", arguments: { eventId: id, attemptLimit: 1 } })).structuredContent);
     assert.equal(limited.event!.attempts.length, 1);
     assert.equal(stderr, "", "stdio startup must not log data or protocol noise");
+  } finally { await client.close(); }
+});
+
+test("inspect_event rejects contradictory delivery evidence and still reads a recovered event", async t => {
+  const { receipt, attempts } = event(2);
+  const failure = attempts[0]!;
+  const success = attempts[1]!;
+  const pending = { ...failure, finishedAt: null, httpStatus: null, outcome: "PENDING" };
+  const network = { ...failure, httpStatus: null, outcome: "NETWORK_ERROR" };
+  const cases = [
+    { status: "DELIVERED", attempts: [pending] },
+    { status: "DELIVERED", attempts: [] },
+    { status: "DELIVERED", attempts: [{ ...success, httpStatus: 503 }] },
+    { status: "DELIVERED", attempts: [{ ...success, httpStatus: null }] },
+    { status: "DELIVERED", attempts: [{ ...success, finishedAt: null }] },
+    { status: "FAILED", attempts: [success] },
+    { status: "FAILED", attempts: [{ ...failure, httpStatus: 204 }] },
+    { status: "FAILED", attempts: [{ ...failure, httpStatus: null }] },
+    { status: "RETRYING", attempts: [{ ...network, httpStatus: 503 }] },
+    { status: "RETRYING", attempts: [{ ...network, finishedAt: null }] },
+    { status: "DELIVERING", attempts: [{ ...pending, httpStatus: 200 }] },
+    // Even a bad row outside the requested preview invalidates the sender evidence.
+    { status: "DELIVERED", attempts: [{ ...pending, finishedAt: failure.finishedAt }, success] }
+  ];
+  let body: unknown;
+  const api = await fixture(t, (_request, response) => json(response, body));
+  const client = new Client({ name: "evidence-test", version: "1.0.0" });
+  const transport = new StdioClientTransport({ command: process.execPath,
+    args: [fileURLToPath(new URL("../src/index.js", import.meta.url))], env: { LAB_PORT: String(api.port) }, stderr: "pipe" });
+  const inspect = (attemptLimit: number) => client.callTool({ name: "inspect_event", arguments: { eventId: id, attemptLimit } });
+  try {
+    await client.connect(transport);
+    for (const invalid of cases) {
+      body = { receipt: { ...receipt, message: "discard this payload" }, ...invalid };
+      const result = await inspect(1);
+      const data = output.parse(result.structuredContent);
+      assert.equal(data.lookup, "unavailable", JSON.stringify(invalid));
+      assert.equal(result.isError, true);
+      assert.equal(data.error, "INVALID_RESPONSE");
+      assert.equal(data.event, null);
+      assert(!JSON.stringify(result).includes("discard this payload"));
+    }
+    body = { receipt, status: "INTERRUPTED", attempts: [pending] };
+    assert.equal(output.parse((await inspect(1)).structuredContent).event?.status, "INTERRUPTED");
+    body = { receipt, status: "DELIVERED", attempts: [pending, { ...network, id: 2 }, { ...success, id: 3 }] };
+    const recovered = await inspect(2);
+    assert.equal(recovered.isError, false);
+    const snapshot = output.parse(recovered.structuredContent).event!;
+    assert.equal(snapshot.totalAttempts, 3);
+    assert.equal(snapshot.attemptsTruncated, true);
+    assert.deepEqual(snapshot.attempts.map(a => a.outcome), ["NETWORK_ERROR", "SUCCEEDED"]);
+    const full = output.parse((await inspect(3)).structuredContent).event!;
+    assert.equal(full.attemptsTruncated, false);
+    assert.deepEqual(full.attempts.map(a => a.outcome), ["PENDING", "NETWORK_ERROR", "SUCCEEDED"]);
+    assert.equal(api.requests.length, cases.length + 3, "each inspection makes one request");
   } finally { await client.close(); }
 });
 

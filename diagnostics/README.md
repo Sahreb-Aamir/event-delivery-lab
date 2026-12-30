@@ -56,6 +56,8 @@ Codes distinguish `TIMEOUT`, `CANCELLED`, `BUSY`, `UNAVAILABLE`, `INVALID_RESPON
 
 The Java endpoint returns the whole event history. The companion rejects responses over 256 KiB before parsing them; it cannot efficiently query arbitrarily large histories. This is a buffering bound, not a hard process-memory or wall-clock guarantee. Validation checks supported states, matching event identities, and attempt ordering.
 
+The inspector checks every attempt before applying `attemptLimit`. A `DELIVERED` event must have a completed `SUCCEEDED` attempt with an HTTP 2xx status. A successful attempt under another event state also contradicts the sender record. An HTTP error needs a non-2xx response, a network error has no HTTP status, and a pending attempt has neither a finish time nor an HTTP status. Contradictions return `INVALID_RESPONSE` with no event data, even when the offending row would fall outside the preview. A successful retry can still follow older `PENDING` attempts whose outcomes remain unknown.
+
 Messages/details remain untrusted data and are labeled accordingly. There is no model reasoning layer or prompt-injection immunity claim. There is no authentication, tenant isolation, receiver observation, background collection, or recovery action. Use the localhost synthetic lab. `PENDING` means unknown remote outcome; `DELIVERED` records an HTTP success. Existing [storage/crash limits](../docs/architecture.md#persistence-and-crash-windows) apply.
 
 ## Inspect retained failure evidence
