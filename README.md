@@ -138,6 +138,8 @@ The [read-only MCP companion](diagnostics/README.md) exposes typed event and dea
 
 [Try the MCP step after manual recovery](docs/walkthrough.md#optional-inspect-the-recovered-event-through-mcp) to compare complete attempt history with a one-attempt view. The terminal demo needs no model or API key.
 
+[Replay a crash through MCP](diagnostics/README.md#replay-a-crash-through-mcp) to see how a successful retry can repeat an action after the receiver restarts. Compare the sender's last attempt with the receiver records saved by the Java test.
+
 ## Next useful steps
 
 Investigate persistent receiver idempotency records and restart/crash experiments against a persistent broker.
