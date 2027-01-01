@@ -85,6 +85,36 @@ Only selected exception headers and source coordinates are returned. Exception c
 
 The same 256 KiB response bound applies. Large escaped previews may exceed it even within the item limit; lower the limit after `RESPONSE_TOO_LARGE`. The Java inspector admits one scan at a time and has its own three-second Kafka operation budget plus close time. The companion may time out first. Cancelling MCP closes its HTTP request; it does not establish that synchronous Java/Kafka work stops immediately. The embedded broker's dead letters reset on restart.
 
+## Replay a crash through MCP
+
+**Did the successful retry repeat the action?** The last attempt alone cannot answer that. This exercise compares the sender history seen by an MCP client with separate records from the lab receiver. It works after the Java processes have stopped.
+
+1. From the repository root, run the [full-application crash test](../docs/failure-drills.md#force-stop-the-full-application). Wait for it to pass. It starts and stops its own lab processes and saves synthetic evidence under `target/crash-probe/`.
+2. With Node 22 or newer, run these commands from the repository root.
+
+```sh
+cd diagnostics
+npm ci --ignore-scripts
+npm run build
+npm run replay-crash
+```
+
+With one `run-*` directory the command selects it automatically. With multiple runs, pass the directory you want, for example `npm run replay-crash -- ../target/crash-probe/run-<id>` with the actual folder name. Use only your lab's synthetic test artifacts.
+
+In a one-crash run, look for these three observations.
+
+| Stage | Sender state through MCP | Sender attempts | Saved receiver records for this event |
+| --- | --- | --- | --- |
+| Before the crash | `DELIVERING` | `PENDING` | 1 |
+| After restart | `INTERRUPTED` | `PENDING` | 0 |
+| After retry | `DELIVERED` | `PENDING, SUCCEEDED` | 1 |
+
+The receiver had acted before the first process stopped. Restart cleared its in-memory deduplication record. The retry caused a second effect for the same event. The last-attempt view shows only `SUCCEEDED` and marks the history as truncated. A sender reading that view still cannot determine what happened on the first attempt.
+
+The [replay script](test/replay-crash.ts) serves the saved sender snapshots on a temporary loopback port and calls `inspect_event` through the real stdio client and server. The script checks the receiver files separately, matching the event ID and payload and excluding unrelated seed events. It checks that prior attempts survive, that the receiver resets and that the observations agree with the probe's summary. It exits with an error on missing or inconsistent evidence such as a reused receiver observation.
+
+Replay sends no webhook and adds no file access to the MCP tools. It checks saved observations from a controlled run. The [Java test](../src/test/java/dev/sahreb/delivery/FullAppCrashRecoveryTest.java) exercises process termination and recovery. Neither check establishes durable deduplication across restarts.
+
 ## Verify
 
 ```sh

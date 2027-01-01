@@ -29,13 +29,13 @@ Paste that UUID into **Dead-letter inspector**, leave the limit at 10, and choos
 For the equivalent API query, replace `<selected-event-uuid>` below. macOS/Linux:
 
 ```sh
-curl "http://127.0.0.1:8080/api/dead-letters?eventId=<selected-event-uuid>&limit=20"
+curl "http://127.0.0.1:8080/api/dead-letters?eventId=<selected-event-uuid>&limit=10"
 ```
 
 PowerShell:
 
 ```powershell
-Invoke-RestMethod 'http://127.0.0.1:8080/api/dead-letters?eventId=<selected-event-uuid>&limit=20' | ConvertTo-Json -Depth 6
+Invoke-RestMethod 'http://127.0.0.1:8080/api/dead-letters?eventId=<selected-event-uuid>&limit=10' | ConvertTo-Json -Depth 6
 ```
 
 Expect a matching key, failure headers, original record coordinates, and the searched `startOffset`/`endOffsetExclusive` window. Note the item's dead-letter `offset`. Repeat the GET: inspection should leave delivery history unchanged.
@@ -90,6 +90,10 @@ Both `inspect` calls should return `lookup: "found"` and `event.status: "DELIVER
 The shortened view does not erase the three earlier failures. The `inspect` calls supply the current event state; the separate `inspect-dead-letters` call should return `lookup: "snapshot"` and the original record from stop 3 at the same offset. Compare the UUID across these separate reads; they are not a combined or atomic response. The dead-letter [window and truncation fields](../diagnostics/README.md#inspect-retained-failure-evidence) limit what can be concluded from an empty search. The tools read sender/broker evidence; check the dashboard separately for receiver observations. Missing/unavailable results have [explicit meanings](../diagnostics/README.md#interpret-results), so do not treat them as proof of no delivery.
 
 The terminal commands launch a real MCP client/server pair without a model or API key. An AI client can use the same typed tools through the [stdio configuration](../diagnostics/README.md#connect-an-mcp-client); it receives no retry or publishing tool. Messages, attempt details and dead-letter text are untrusted data. See the [recorded recovery check](results.md#mcp-walkthrough-after-manual-recovery), [dead-letter check](results.md#mcp-dead-letter-diagnostics) and [executable checks](../diagnostics/test/diagnostics.test.ts).
+
+### What changes after a restart?
+
+The live walkthrough keeps the receiver's memory intact. After stopping the launcher, [replay a crash through MCP](../diagnostics/README.md#replay-a-crash-through-mcp) to see what happens when that memory disappears. The retry succeeds in both experiments. Only the separate receiver observations show whether the action happened again.
 
 ## Explain the choices in about a minute
 
